@@ -11,10 +11,10 @@
 
 ## Versions
 
-| Version | Status | Max Players | SN2ModSettings | Download |
-|---|---|---|---|---|
-| **Stable** | ✅ Confirmed up to 9 players | 16 (max 64) | ✅ Live slider | [Latest Release](https://github.com/Zeusfail/Too-Many-Divers/releases/latest) |
-| **Voice add-on** | 🧪 Slots verified in-game, not yet tested with 5+ real players | Voice for 9 | ✅ Toggle + slider | [Latest Release](https://github.com/Zeusfail/Too-Many-Divers/releases/latest) |
+| Version | Status | Max Players | Download |
+|---|---|---|---|
+| **Stable** | ✅ Confirmed up to 9 players | 16 (max 64) | [Latest Release](https://github.com/Zeusfail/Too-Many-Divers/releases/latest) |
+| **Voice add-on** | 🧪 Slots verified in-game, not yet tested with 5+ real players | Voice for 9 | [Latest Release](https://github.com/Zeusfail/Too-Many-Divers/releases/latest) |
 
 | Package | Who installs it | What it does |
 |---|---|---|
@@ -26,8 +26,6 @@
 ---
 
 ## How It Works
-
-> 🔒 **No telemetry. No external calls. Fully client-side and open source.**
 
 ### Architecture
 
@@ -48,7 +46,7 @@ Game starts
 └─► NotifyOnNewObject on UWEHostSessionRequest
 └─► Patch MaxPlayerCount on creation and again on the next tick
 └─► NotifyOnNewObject
-└─► Cache new instances as they are created → patch immediately
+└─► Patch new instances as they are created
 └─► Single +1s CDO retry for engine warm-up edge cases
 
 > All patches run on safe game-thread contexts to prevent crashes caused by
@@ -60,39 +58,33 @@ Game starts
 
 | Component | Tested Version |
 |---|---|
-| Subnautica 2 | Early Access 1.2 – Buddy System Hotfix 2 (Xbox build 0.13.1439, Oct 2026) |
-| UE4SS | 3.0.1 |
-| SN2ModSettings | v1.0.10 |
+| Subnautica 2 | Early Access 2.0 - Tar Trek update
+| UE4SS | 4.0.0 |
 | Platform | Steam, Microsoft Store / Game Pass |
 
 ### Known Issues
 - Stability beyond 9 players is unknown no data gathered yet
 - Crashes or desyncs may occur at very high player counts (>9)
-- Some builds may require adding `[EngineVersionOverride] MajorVersion=5 MinorVersion=4` in UE4SS config
 - Without the Voice add-on, each player only hears 3 other players in proximity voice chat (the game ships 3 voice slots) see the Voice add-on section below
 
 ---
 
-## ✅ Stable (v1.2.0)
+## ✅ Stable (v1.2.1)
 
-### What's New in v1.2.0
-- Confirmed stable with up to 9 players over 3 hours
-- **Host-only confirmed** clients do not need the mod installed
-- `config/settings.json` persistent config (range: 4–64, default: 16)
-- **SN2ModSettings** live in-game slider under Settings → Mods, no restart needed
-- **Crash fix** removed unsafe async calls that caused access violations after GC
-- Compatible with SN2ModSettings v1.0.10
+### What's New in v1.2.1
+- Verified on Subnautica 2 EA 1.2 (Buddy System Hotfix 2)
+- The host session request is now patched on its real field (`MaxPlayerCount`)
+- SN2ModSettings support removed (the mod no longer exists) configuration is done in `config/settings.json`
 
 ### Features
 - Raises the co-op cap from 4 → 16 (configurable up to 64)
+- **Host only** clients do not need the mod installed
 - Patches CDOs and live instances
 - Retries CDO patching once after engine startup
-- Live config update without session restart
 
 ### Requirements
 - Subnautica 2 Early Access
 - [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) 3.0.1
-- [Mod Settings for Subnautica 2](https://www.nexusmods.com/subnautica2/mods/20) *(optional enables in-game slider)*
 
 ### Installation
 1. Download the [latest release](https://github.com/Zeusfail/Too-Many-Divers/releases/latest) and extract it
@@ -111,7 +103,7 @@ Edit `TooManyDivers/config/settings.json`:
   "MaxPlayers": 16
 }
 ```
-Valid range: **4 – 64** changes apply live without restarting the game.
+Valid range: **4 – 64** - restart the game after changing it.
 
 ---
 
@@ -136,14 +128,14 @@ to `UWEVoiceChatWorldSubsystem.ActiveChatAssets` as soon as the game fills its p
 - Works on its own: players who join a host need `TooManyDiversVoice` only, not `TooManyDivers`
 
 ### Configuration
-`TooManyDiversVoice/config/settings.json`, or **Settings → Mods → Too Many Divers - Voice** with SN2ModSettings:
+Edit `TooManyDiversVoice/config/settings.json`:
 
 | Setting | Default | Description |
 |---|---|---|
 | `Enabled` | `true` | Adds the extra voice slots |
 | `MaxVoicePlayers` | `9` | Players who can hear each other (4 – 9, game default 4) |
 
-Changes apply the next time you load a game.
+Restart the game after changing it.
 
 ### Limits
 - Voice for **9 players max** (8 remote slots). Players beyond the 9th have no in-game voice.
@@ -156,9 +148,25 @@ Changes apply the next time you load a game.
 Subnautica 2 uses **P2P networking** the host manages all connections.
 
 - **Only the host needs `TooManyDivers`** confirmed by the community ✅
-- For in-game voice chat with 5+ players, **every player needs `TooManyDiversVoice`** each machine plays the other players' voices itself
+- For in-game voice chat with 5+ players, **every player needs `TooManyDiversVoice`** - each machine plays the other players' voices itself
 - The host should have a **strong CPU and good internet**, especially beyond 8 players
 - Tested stable up to 9 players beyond that, behavior is unknown
+
+---
+
+## Project Structure
+TooManyDivers/
+├── Scripts/
+│   └── main.lua          # Entry point - loaded by UE4SS at startup
+├── config/
+│   └── settings.json     # Player cap configuration
+└── enabled.txt           # Signals UE4SS to load this mod
+TooManyDiversVoice/
+├── Scripts/
+│   └── main.lua          # Adds the missing proximity voice chat slots
+├── config/
+│   └── settings.json     # Enabled / MaxVoicePlayers
+└── enabled.txt
 
 ---
 
@@ -168,7 +176,7 @@ Subnautica 2 uses **P2P networking** the host manages all connections.
 `TooManyDivers`: only the host. `TooManyDiversVoice`: every player, if you use the in-game voice chat with 5+ players. Groups that use Discord or no voice chat only need `TooManyDivers` on the host.
 
 **Why is voice chat limited to 9 players?**
-The game's audio banks only contain 8 voice slots (one per remote player). New slots cannot be created without Unknown Worlds' FMOD project. Players beyond the 9th can still join and play they just have no in-game voice.
+The game's audio banks only contain 8 voice slots (one per remote player). New slots cannot be created without Unknown Worlds' FMOD project. Players beyond the 9th can still join and play - they just have no in-game voice.
 
 **Is it safe in solo?**
 Yes the mod only affects multiplayer session limits and has no impact on solo play.
@@ -177,24 +185,12 @@ Yes the mod only affects multiplayer session limits and has no impact on solo pl
 Subnautica 2 uses P2P networking. High player counts put strain on the host's CPU and connection. This is a game engine limitation, not a mod bug.
 
 **Can I remove the mod mid-playthrough?**
-Yes delete the `TooManyDivers` (and `TooManyDiversVoice`) folder. No game files are modified.
-
-**Does the mod send any data externally?**
-No. No telemetry, no external calls. Fully client-side and open source.
-
-**“Could not find the UE version?**
-Add this to your UE4SS config file:
-```ini
-[EngineVersionOverride]
-MajorVersion=5
-MinorVersion=4
-```
+Yes - delete the `TooManyDivers` (and `TooManyDiversVoice`) folder. No game files are modified.
 
 ---
 
 ## Limitations
 
-- Runtime patches only no game files are modified
 - Network stability with high player counts depends on the game engine
 - No guarantee of correct behavior beyond tested player counts
 
@@ -211,14 +207,6 @@ Use at your own risk, particularly in multiplayer environments.
 
 See [CHANGELOG.md](CHANGELOG.md) for full history.
 
----
-
-## Contact & Support
-
-💬 Discord `zeusfail`
-☕ [Support the mod](https://buymeacoffee.com/zayla)
-
-Made with love from French Polynesia 🌺
 ## License
 
 Apache 2.0 see [LICENSE](LICENSE) for details.
@@ -229,4 +217,19 @@ Apache 2.0 see [LICENSE](LICENSE) for details.
 
 [![AI assistance: level 2/5](https://img.shields.io/badge/AI_assistance-level_2%2F5-blue)](https://github.com/Zeusfail/Zeusfail/blob/main/AI-CHARTER.md)
 
-Built with AI assistance (Qwen 3.6, level 2/5). The AI reviewed the code, added tests and robustness checks, and rewrote parts of it for readability; the original code and the Subnautica 2 data research are mine. Reviewed and validated by Zayla (Zeusfail). Details: [AI transparency charter](https://github.com/Zeusfail/Zeusfail/blob/main/AI-CHARTER.md).
+Built with AI assistance (Qwen 3.6, level 2/5). The AI reviewed the code, added tests and robustness checks, and rewrote parts of it for readability; the original code and the Subnautica 2 data research are mine. 
+
+Details: [AI transparency charter](https://github.com/Zeusfail/Zeusfail/blob/main/AI-CHARTER.md).
+
+This Readme was rewritten by AI
+
+
+---
+
+## Contact & Support
+
+💬 Discord `zeusfail`
+☕ [Support the mod](https://buymeacoffee.com/zayla)
+🔗 [Source Code](https://github.com/Zeusfail/Too-Many-Divers)
+
+Made with love from French Polynesia 🌺
