@@ -8,6 +8,11 @@
 --   (player_01, player_03, player_04). Ses fichiers audio en contiennent 8
 --   (player_00 a player_07) : le mod ajoute ceux qui manquent.
 --
+--   Le mod les ajoute a la source, dans UWEVoiceChatSettings.ProxChatAssets, des le
+--   demarrage du jeu : le jeu cree alors ses 8 canaux a chaque chargement de partie, avant
+--   d'en attribuer un seul. Si ca echoue, le mod agrandit ActiveChatAssets en cours de
+--   partie (moins fiable : un joueur qui rejoint une partie deja pleine peut rester muet).
+--
 --   Chaque PC joue les voix des autres lui-meme : tous les joueurs ont besoin du mod.
 --------------------------------------------------------------------------------
 
@@ -432,10 +437,13 @@ local function completer_canaux(subsystem_vocal, numero_essai)
 
     local nombre_canaux_voulus = reglages.MaxVoicePlayers - 1
     if nombre_canaux >= nombre_canaux_voulus then
+        log("Voice pool: %d slots ready (voice for up to %d players)", nombre_canaux, nombre_canaux + 1)
         return TERMINE
     end
 
     local inventaire = inventorier_canaux(canaux)
+    log("Voice pool: game filled %d slots, %d already assigned (attempt %d)",
+        nombre_canaux, inventaire.nombre_attribues, numero_essai)
 
     local canaux_deja_utilises = inventaire.nombre_attribues > 0
     if canaux_deja_utilises and numero_essai < ESSAIS_AVANT_DE_FORCER then
@@ -450,6 +458,314 @@ local function completer_canaux(subsystem_vocal, numero_essai)
 
     ajouter_canaux_manquants(canaux, inventaire, nombre_canaux_voulus)
     return TERMINE
+end
+
+
+-- ============================================================================
+-- AJOUT DES CANAUX A LA SOURCE : LES REGLAGES DU JEU
+-- ============================================================================
+
+-- Le subsystem vocal construit sa liste de canaux a partir de
+-- UWEVoiceChatSettings.ProxChatAssets, ou chaque canal est un trio de TSoftObjectPtr :
+-- event de proximite, event "voix seule" (2D) et VCA. Le jeu n'y declare que 3 canaux.
+--
+-- Agrandir ActiveChatAssets en cours de partie arrive trop tard : quand on rejoint une
+-- partie deja peuplee, le jeu attribue ses 3 canaux aux joueurs presents avant que le mod
+-- passe, et ne redonne jamais de canal a ceux qui ont ete refuses (ils restent muets).
+-- En ajoutant les canaux dans les reglages des le demarrage, le jeu cree lui-meme tous
+-- ses canaux a chaque chargement de partie, avant d'en attribuer un seul.
+
+local CHEMIN_CDO_REGLAGES_VOCAL = "/Script/UWEVoiceChat.Default__UWEVoiceChatSettings"
+
+-- Liste brouillon du meme type (FUWEVoiceChatFMODLinkedAssets), vide en temps normal :
+-- elle sert a tester l'ecriture avant de toucher aux vrais reglages.
+local CHEMIN_CDO_SUBSYSTEM_VOCAL = "/Script/UWEVoiceChat.Default__UWEVoiceChatWorldSubsystem"
+
+-- Champs TSoftObjectPtr d'un canal (FUWEVoiceChatFMODLinkedAssets).
+local CHAMPS_CANAL_REGLAGES = { "ProxChat", "VoiceOnly", "Vca" }
+
+-- UE4SS ne sait ecrire un TSoftObjectPtr qu'a partir d'un TSoftObjectPtr qu'il a lui-meme
+-- cree : il ne verifie pas le type, et un texte ou un UObject fait planter le jeu (aucune
+-- erreur Lua). On fait donc creer chaque TSoftObjectPtr par cette fonction du moteur.
+local CHEMIN_CDO_KISMET = "/Script/Engine.Default__KismetSystemLibrary"
+
+-- Les reglages peuvent ne pas etre prets au chargement du mod : on reessaie.
+local DELAI_ENTRE_ESSAIS_REGLAGES_MS = 1000
+local NOMBRE_ESSAIS_REGLAGES_MAXIMUM = 30
+
+--- Renvoie le chemin vise par un TSoftObjectPtr.
+---@param pointeur_soft any TSoftObjectPtr UE4SS
+---@return string|nil chemin Exemple : "/Game/.../player_01.player_01", ou nil si illisible
+local function lire_chemin_soft(pointeur_soft)
+    local lecture_reussie, chemin = pcall(function()
+        return pointeur_soft:GetObjectID():GetAssetPathName():ToString()
+    end)
+    local chemin_valide = lecture_reussie and type(chemin) == "string"
+        and chemin ~= "" and chemin ~= "None"
+    if chemin_valide then
+        return chemin
+    end
+    return nil
+end
+
+--- Complete un chemin de paquet ("/Game/.../x") en chemin d'objet ("/Game/.../x.x").
+---@param chemin string
+---@return string
+local function chemin_objet_complet(chemin)
+    if chemin:find(".", 1, true) then
+        return chemin
+    end
+    local nom_asset = chemin:match("([^/]+)$")
+    return chemin .. "." .. nom_asset
+end
+
+--- Indique si un chemin lu designe bien l'asset attendu (on compare le paquet,
+--- car selon la version du moteur le nom de l'objet peut manquer a la lecture).
+---@param chemin_lu string|nil
+---@param chemin_attendu string
+---@return boolean
+local function chemins_correspondent(chemin_lu, chemin_attendu)
+    if chemin_lu == nil then
+        return false
+    end
+    local paquet_attendu = chemin_attendu:match("^[^%.]+")
+    return chemin_lu:find(paquet_attendu, 1, true) ~= nil
+end
+
+--- Verifie que le canal a cette position contient les trois assets attendus.
+---@param liste any TArray UE4SS de FUWEVoiceChatFMODLinkedAssets
+---@param position integer Position (commence a 1)
+---@param chemins table<string, string> Chemin attendu pour chaque champ
+---@return boolean
+local function canal_reglages_correct(liste, position, chemins)
+    if nombre_elements(liste) < position then
+        return false
+    end
+    for _, champ in ipairs(CHAMPS_CANAL_REGLAGES) do
+        local lecture_reussie, pointeur_soft = pcall(function()
+            return liste[position][champ]
+        end)
+        if not lecture_reussie or not chemins_correspondent(lire_chemin_soft(pointeur_soft), chemins[champ]) then
+            return false
+        end
+    end
+    return true
+end
+
+--- Cree un TSoftObjectPtr UE4SS qui vise l'asset a ce chemin, et verifie qu'il le vise
+--- bien en le relisant : seul ce type de valeur peut etre ecrit sans risque de crash.
+---@param chemin string Chemin de l'asset
+---@return any|nil reference TSoftObjectPtr UE4SS, ou nil en cas d'echec
+local function creer_reference_soft(chemin)
+    local asset = trouver_ou_charger(chemin)
+    if asset == nil then
+        return nil
+    end
+
+    local recherche_reussie, kismet = pcall(function()
+        return StaticFindObject(CHEMIN_CDO_KISMET)
+    end)
+    if not recherche_reussie or not est_valide(kismet) then
+        return nil
+    end
+
+    local conversion_reussie, reference = pcall(function()
+        return kismet:Conv_ObjectToSoftObjectReference(asset)
+    end)
+    if not conversion_reussie then
+        return nil
+    end
+
+    -- Si ce n'est pas un vrai TSoftObjectPtr, la lecture echoue par une erreur Lua (sans crash).
+    if not chemins_correspondent(lire_chemin_soft(reference), chemin) then
+        return nil
+    end
+    return reference
+end
+
+--- Ecrit un canal a cette position, puis verifie en relisant.
+---@param liste any TArray UE4SS de FUWEVoiceChatFMODLinkedAssets
+---@param position integer Position (commence a 1)
+---@param chemins table<string, string> Chemin de chaque champ
+---@return boolean ecrit true si le canal relu contient les bons assets
+local function ecrire_canal_reglages(liste, position, chemins)
+    local valeurs = {}
+    for _, champ in ipairs(CHAMPS_CANAL_REGLAGES) do
+        local reference = creer_reference_soft(chemins[champ])
+        if reference == nil then
+            return false
+        end
+        valeurs[champ] = reference
+    end
+
+    pcall(function()
+        liste[position] = valeurs
+    end)
+    return canal_reglages_correct(liste, position, chemins)
+end
+
+--- Teste l'ecriture d'un canal sur la liste brouillon, puis la revide.
+---@param chemins_test table<string, string> Chemins d'un canal a ecrire
+---@return boolean ecriture_fiable
+---@return string|nil raison Pourquoi l'ecriture n'est pas fiable
+local function tester_ecriture(chemins_test)
+    local recherche_reussie, cdo_subsystem = pcall(function()
+        return StaticFindObject(CHEMIN_CDO_SUBSYSTEM_VOCAL)
+    end)
+    if not recherche_reussie or not est_valide(cdo_subsystem) then
+        return false, "test array not found"
+    end
+
+    local brouillon = cdo_subsystem.ChatAssetReferences
+    if nombre_elements(brouillon) ~= 0 then
+        return false, "test array not empty"
+    end
+
+    local ecriture_correcte = ecrire_canal_reglages(brouillon, 1, chemins_test)
+    pcall(function()
+        brouillon:Empty()
+    end)
+    if nombre_elements(brouillon) ~= 0 then
+        return false, "could not clear test array"
+    end
+    if not ecriture_correcte then
+        return false, "test write did not read back"
+    end
+    return true, nil
+end
+
+---@class InventaireReglages
+---@field numeros_presents table<integer, boolean> Numeros de canaux deja declares
+---@field chemins_modeles table<string, string> Un chemin "player_XX" par champ
+
+--- Fait l'inventaire des canaux declares dans les reglages.
+---@param liste any TArray UE4SS de FUWEVoiceChatFMODLinkedAssets
+---@return InventaireReglages
+local function inventorier_reglages(liste)
+    ---@type InventaireReglages
+    local inventaire = { numeros_presents = {}, chemins_modeles = {} }
+
+    for position = 1, nombre_elements(liste) do
+        for _, champ in ipairs(CHAMPS_CANAL_REGLAGES) do
+            local lecture_reussie, pointeur_soft = pcall(function()
+                return liste[position][champ]
+            end)
+            local chemin = lecture_reussie and lire_chemin_soft(pointeur_soft) or nil
+            local numero_canal = chemin and tonumber(chemin:match("player_(%d%d)"))
+            if numero_canal ~= nil then
+                if champ == "ProxChat" then
+                    inventaire.numeros_presents[numero_canal] = true
+                end
+                if inventaire.chemins_modeles[champ] == nil then
+                    inventaire.chemins_modeles[champ] = chemin_objet_complet(chemin)
+                end
+            end
+        end
+    end
+    return inventaire
+end
+
+--- Renvoie les chemins des trois assets d'un canal, construits a partir des modeles.
+---@param chemins_modeles table<string, string>
+---@param numero_canal integer
+---@return table<string, string>
+local function chemins_du_canal(chemins_modeles, numero_canal)
+    local chemins = {}
+    for _, champ in ipairs(CHAMPS_CANAL_REGLAGES) do
+        chemins[champ] = construire_chemin_canal(chemins_modeles[champ], numero_canal)
+    end
+    return chemins
+end
+
+--- Ajoute les canaux manquants dans les reglages du jeu.
+---@return boolean termine TERMINE, ou A_REESSAYER si les reglages ne sont pas encore prets
+local function completer_reglages()
+    if not reglages.Enabled then
+        return TERMINE
+    end
+
+    local recherche_reussie, cdo_reglages = pcall(function()
+        return StaticFindObject(CHEMIN_CDO_REGLAGES_VOCAL)
+    end)
+    if not recherche_reussie or not est_valide(cdo_reglages) then
+        return A_REESSAYER
+    end
+
+    local liste = cdo_reglages.ProxChatAssets
+    local nombre_avant = nombre_elements(liste)
+    if nombre_avant <= 0 then
+        return A_REESSAYER
+    end
+
+    local nombre_voulu = reglages.MaxVoicePlayers - 1
+    if nombre_avant >= nombre_voulu then
+        log("Voice settings: already %d slots", nombre_avant)
+        return TERMINE
+    end
+
+    local inventaire = inventorier_reglages(liste)
+    for _, champ in ipairs(CHAMPS_CANAL_REGLAGES) do
+        if inventaire.chemins_modeles[champ] == nil then
+            log("Voice settings: could not read %s of the %d declared slots, using in-game expansion",
+                champ, nombre_avant)
+            return TERMINE
+        end
+    end
+
+    local numeros_manquants = {}
+    for numero_canal = 0, NOMBRE_CANAUX_DANS_LE_JEU - 1 do
+        if not inventaire.numeros_presents[numero_canal] then
+            table.insert(numeros_manquants, numero_canal)
+        end
+    end
+    if #numeros_manquants == 0 then
+        return TERMINE
+    end
+
+    local chemins_test = chemins_du_canal(inventaire.chemins_modeles, numeros_manquants[1])
+    local ecriture_fiable, raison = tester_ecriture(chemins_test)
+    if not ecriture_fiable then
+        log("Voice settings: cannot write slots (%s), using in-game expansion", raison)
+        return TERMINE
+    end
+
+    local nombre_actuel = nombre_avant
+    for _, numero_canal in ipairs(numeros_manquants) do
+        if nombre_actuel >= nombre_voulu then
+            break
+        end
+        local chemins = chemins_du_canal(inventaire.chemins_modeles, numero_canal)
+        if not ecrire_canal_reglages(liste, nombre_actuel + 1, chemins) then
+            log("Voice settings: failed to add slot %02d", numero_canal)
+            break
+        end
+        nombre_actuel = nombre_elements(liste)
+    end
+
+    log("Voice settings: %d -> %d slots", nombre_avant, nombre_actuel)
+    return TERMINE
+end
+
+--- Appelle completer_reglages, et recommence plus tard tant que les reglages ne sont pas prets.
+---@param numero_essai integer Numero de l'essai (commence a 1)
+local function surveiller_reglages(numero_essai)
+    local appel_reussi, resultat = pcall(completer_reglages)
+    if not appel_reussi then
+        log("Voice settings: error: %s", tostring(resultat))
+        return
+    end
+
+    if resultat == A_REESSAYER then
+        if numero_essai >= NOMBRE_ESSAIS_REGLAGES_MAXIMUM then
+            log("Voice settings: not found, using in-game expansion")
+            return
+        end
+        ExecuteWithDelay(DELAI_ENTRE_ESSAIS_REGLAGES_MS, function()
+            ExecuteInGameThread(function()
+                surveiller_reglages(numero_essai + 1)
+            end)
+        end)
+    end
 end
 
 
@@ -491,6 +807,11 @@ end
 -- ============================================================================
 
 local function demarrer()
+    -- D'abord les reglages, pour que le prochain subsystem cree ait deja tous ses canaux.
+    surveiller_reglages(1)
+
+    -- Filet de securite : agrandit la liste en cours de partie si les reglages n'ont pas
+    -- pu etre modifies, ou pour un subsystem cree avant (menu principal).
     -- Le subsystem vocal est recree a chaque chargement de partie.
     local abonnement_reussi, erreur = pcall(function()
         NotifyOnNewObject(CHEMIN_CLASSE_VOCAL, function(subsystem_vocal)

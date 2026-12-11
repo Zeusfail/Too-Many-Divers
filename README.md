@@ -107,7 +107,11 @@ Valid range: **4 – 64** - restart the game after changing it.
 
 ---
 
-## 🎙️ Voice add-on (v1.0.0)
+## 🎙️ Voice add-on (v1.0.1)
+
+### What's New in v1.0.1
+- Fixed players staying muted for someone who joined a session that already had several players
+- The extra slots are now added when the game starts, so every world loads with all 8 slots before any is assigned
 
 ### The problem
 Proximity voice chat plays each remote player on a dedicated FMOD slot (event + VCA). The game only declares
@@ -115,12 +119,17 @@ Proximity voice chat plays each remote player on a dedicated FMOD slot (event + 
 can join but nobody hears them, and they hear only 3 players.
 
 ### The fix
-The game's FMOD banks contain **8 slots** (`player_00` → `player_07`). `TooManyDiversVoice` adds the 5 unused ones
-to `UWEVoiceChatWorldSubsystem.ActiveChatAssets` as soon as the game fills its pool:
+The game's FMOD banks contain **8 slots** (`player_00` → `player_07`). When the game starts, `TooManyDiversVoice`
+adds the 5 unused ones to the voice chat settings (`UWEVoiceChatSettings.ProxChatAssets`). The game then creates
+all 8 slots itself every time a world loads, before handing any of them to a player:
 
 ```
-[TooManyDiversVoice] Voice pool: 3 -> 8 slots (voice for up to 9 players)
+[TooManyDiversVoice] Voice settings: 3 -> 8 slots
+[TooManyDiversVoice] Voice pool: 8 slots ready (voice for up to 9 players)
 ```
+
+If the settings cannot be changed (after a game update, for example), the add-on falls back to adding the slots
+during the game, as in v1.0.0.
 
 ### Installation
 - **Every player** drops the `TooManyDiversVoice` folder into `Mods\` (same place as `TooManyDivers`)
