@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## Too Many Divers - Voice [1.0.1] - 2026-12-11
+
+### Fixed
+- Players joining a session that already had several players could stay muted for them (reported with 8 players:
+  only the host and the first players to join heard everyone). The extra slots were added to
+  `ActiveChatAssets` after the game had filled it, but by then the game had already handed its 3 slots to the
+  players present, and it never retries for the ones it turned down.
+- The slots are now added at the source, in `UWEVoiceChatSettings.ProxChatAssets` (proximity event, 2D "voice
+  only" event and VCA for each slot), when the game starts. The game then creates all 8 slots itself every time a
+  world loads, before assigning any. Verified in-game (`Voice settings: 3 -> 8 slots`, then
+  `Voice pool: 8 slots ready`); not yet confirmed in a real 5+ player session.
+- "Voice only" mode now uses the game's own 2D voice events for the extra slots (1.0.0 reused the proximity event).
+
+### Changed
+- If the settings cannot be patched, the add-on falls back to the 1.0.0 behavior (adding slots in-game).
+- New log line when the fallback runs: `Voice pool: game filled N slots, M already assigned`.
+
+---
+
 ## Too Many Divers - Voice [1.0.0] - 2026-10-30
 
 ### Added
